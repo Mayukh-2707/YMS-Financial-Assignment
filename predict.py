@@ -6,7 +6,9 @@
 Writes <out-dir>/<YYYYMMDD>.predictions.csv (name,prediction), one row per stock in that day's info
 file.
 
-Model: the logistic regression in model.json (fitted by train.py on the training dates). Features
+Model: model.json, fitted by train.py on the training dates only. It is either one logistic
+regression ("single") or two stacked ones ("stack": a market + realised-volatility model on the
+Yahoo features, whose logit feeds a final model together with the stock's implied volatility). Features
 come from features.py, using only info files dated <= --date and user rows dated <= --date. A
 missing feature value is replaced by its training median. If anything fails, it falls back to a
 simple implied-volatility rule so that the date still gets a full prediction file.
@@ -50,6 +52,7 @@ def fallback(today):
 
 def model_predict(a, today):
     import numpy as np
+    import pandas as pd
     sys.path.insert(0, HERE)
     import features as F
 
@@ -57,13 +60,19 @@ def model_predict(a, today):
         m = json.load(f)
     feat = F.features_for_date(a.historical_info, a.date, a.user_historical_info)
     feat = feat.set_index('name')
-    z = 0.0
-    for c in m['features']:
-        col = feat[c] if c in feat.columns else None
-        v = (col.astype(float) if col is not None else feat.index.to_series().map(lambda _: float('nan')))
-        v = v.fillna(m['median'][c])
-        z = z + m['coef'][c] * (v - m['mean'][c]) / m['std'][c]
-    prob = 1.0 / (1.0 + np.exp(-(m['intercept'] + z)))
+
+    def logit(part):
+        z = pd.Series(part['intercept'], index=feat.index)
+        for c in part['features']:
+            v = feat[c].astype(float) if c in feat.columns else pd.Series(np.nan, index=feat.index)
+            v = v.fillna(part['median'][c])
+            z = z + part['coef'][c] * (v - part['mean'][c]) / part['std'][c]
+        return z
+
+    if m.get('kind') == 'stack':
+        # stage 1: market + realised-volatility model; its logit is an input of the final model
+        feat['ylogit'] = logit(m['stage1']).clip(-13.8, 13.8)   # same clipping as in training
+    prob = 1.0 / (1.0 + np.exp(-logit(m['final'])))
     flags = (prob > m['threshold']).to_dict()
     return [(r['name'], bool(flags.get(r['name'], False))) for r in today]
 

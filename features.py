@@ -196,8 +196,13 @@ def load_user(path, upto=None):
     u = pd.read_csv(path, dtype={'date': str, 'name': str})
     if upto is not None:
         u = u[u['date'] <= upto]
+    return transform_user(u)
+
+
+def transform_user(u, keep=()):
+    """Model-ready u_ columns (see load_user); columns named in `keep` are passed through."""
     cols = [c for c in u.columns if c.startswith('u_') and c != 'u_s_close']
-    out = u[['date', 'name']].copy()
+    out = u[['date', 'name'] + list(keep)].copy()
     for c in cols:
         v = pd.to_numeric(u[c], errors='coerce')
         if any(k in c for k in USER_LOG_KEYS):
