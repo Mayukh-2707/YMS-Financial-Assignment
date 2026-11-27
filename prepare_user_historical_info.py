@@ -16,7 +16,10 @@ in that market's local calendar:
   * Asian bars (Nikkei, Hang Seng): the session dated D-1 or earlier. Day D's own session is
     excluded even though it opens before 09:15 IST.
   * USD/INR and crude oil futures: the bar dated D-1 or earlier.
-Nothing from day D itself is used. Columns are prefixed u_.
+  * Earnings flags (u_s_earn_d, u_s_earn_prev): from the stock's quarterly results calendar.
+    Results dates are announced to the exchange in advance (a board-meeting notice), so whether a
+    stock reports on D, or reported after the previous session's close, is known before 09:15 on D.
+Nothing from day D's trading is used. Columns are prefixed u_.
 
 It also writes data/yahoo_history_train.csv: the same features for the NSE days from 2025-04-01 up
 to the day before the first assignment date, plus that day's 2% label computed from Yahoo's
@@ -97,8 +100,28 @@ def as_of(f, dates):
     return out
 
 
-def build_table(bars, names, D, verbose=False):
-    """Long DataFrame (date, name, u_* columns) for target dates D, each from bars strictly before D."""
+def download_earnings(names):
+    """Quarterly results dates per stock from Yahoo (local IST dates). A company must tell the
+    exchange its results board-meeting date in advance, so the date is public before it happens."""
+    import yfinance as yf
+    out = {}
+    for n in names:
+        try:
+            e = yf.Ticker(yahoo_symbol(n)).get_earnings_dates(limit=24)
+            idx = pd.DatetimeIndex([]) if e is None else pd.DatetimeIndex(e.index)
+            if idx.tz is not None:
+                idx = idx.tz_convert('Asia/Kolkata').tz_localize(None)
+            out[n] = pd.DatetimeIndex(sorted(set(idx.normalize())))
+        except Exception as ex:   # no data for this stock: its flags stay 0
+            print('WARN no earnings dates for %s (%s)' % (n, type(ex).__name__))
+            out[n] = pd.DatetimeIndex([])
+    print('earnings dates: %d of %d stocks covered' % (sum(len(v) > 0 for v in out.values()), len(names)))
+    return out
+
+
+def build_table(bars, names, D, verbose=False, earnings=None):
+    """Long DataFrame (date, name, u_* columns) for target dates D, each from bars strictly before D
+    (earnings flags: from the published results calendar)."""
     mkt = pd.DataFrame(index=D)
     for pre, sym in MARKET.items():
         kind = 'level' if pre in ('usvix', 'ivix') else ('index' if pre in ('nifty', 'bank') else 'other')
@@ -117,11 +140,23 @@ def build_table(bars, names, D, verbose=False):
     rets = pd.DataFrame({n: f['ret1'] for n, f in stock_f.items() if f is not None})
     mkt['u_xs_absret_med'] = rets.abs().median(axis=1)
     mkt['u_xs_ret_std'] = rets.std(axis=1)
+    # previous NSE session before each D (for the earnings window)
+    nse = bars['^NSEI'].index.values
+    pos = np.searchsorted(nse, D.values, side='left') - 1
+    prev_session = pd.DatetimeIndex(np.where(pos >= 0, nse[np.clip(pos, 0, None)], D.values - np.timedelta64(1, 'D')))
     blocks = []
     for n in names:
         blk = mkt.copy()
         if stock_f[n] is not None:
             blk = blk.join(stock_f[n].add_prefix('u_s_'))
+        if earnings is not None:
+            ed = earnings.get(n, pd.DatetimeIndex([])).values
+            # results scheduled for D itself, and results dated from the previous session up to
+            # D-1 (after-close or weekend announcements that the market first trades on D)
+            blk['u_s_earn_d'] = np.isin(D.values, ed).astype(float)
+            lo = np.searchsorted(ed, prev_session.values, side='left')
+            hi = np.searchsorted(ed, D.values, side='left')
+            blk['u_s_earn_prev'] = (hi > lo).astype(float)
         blk.insert(0, 'name', n)
         blk.insert(0, 'date', blk.index.strftime('%Y%m%d'))
         blocks.append(blk)
@@ -160,6 +195,8 @@ def main():
     ap.add_argument('--history-out', default='data/yahoo_history_train.csv',
                     help='TRAINING ONLY: Yahoo features + labels for NSE days before the first date '
                          'in --dates (from 2025-04-01), used by train.py. Empty string to skip.')
+    ap.add_argument('--no-earnings', dest='earnings', action='store_false',
+                    help='skip the earnings-date flags')
     a = ap.parse_args()
     dates = open(a.dates).read().split()
     names = open(a.names).read().split()
@@ -167,8 +204,9 @@ def main():
     end = (D.max() + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
 
     bars = download(list(MARKET.values()) + [yahoo_symbol(n) for n in names], end)
+    earnings = download_earnings(names) if a.earnings else None
 
-    table = build_table(bars, names, D, verbose=True)
+    table = build_table(bars, names, D, verbose=True, earnings=earnings)
     table = table.drop(columns=[]).sort_values(['date', 'name'], kind='stable')
     write_csv(table, a.out)
     print('wrote %s: %d dates x %d names, %d feature columns' % (a.out, len(dates), len(names), table.shape[1] - 2))
@@ -176,7 +214,7 @@ def main():
     if a.history_out:
         nse = bars['^NSEI'].index
         H = nse[(nse >= pd.Timestamp('2025-04-01')) & (nse < D.min())]
-        hist = build_table(bars, names, H).merge(yahoo_labels(bars, names, H), on=['date', 'name'])
+        hist = build_table(bars, names, H, earnings=earnings).merge(yahoo_labels(bars, names, H), on=['date', 'name'])
         write_csv(hist, a.history_out)
         print('wrote %s: %d earlier NSE days (%s..%s), %d rows, %.1f%% moved'
               % (a.history_out, len(H), H.min().date(), H.max().date(), len(hist), 100 * hist['moved'].mean()))

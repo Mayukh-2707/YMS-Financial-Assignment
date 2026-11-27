@@ -232,7 +232,9 @@ FEATURE_SETS = {
 # stage 1 of the stacked model: the first five were picked by greedy selection on the 2025 history
 # alone; the rest are the Yahoo features of the 'select' set
 STACK_YAHOO = ['u_s_range_ewm5', 'u_ivix_rel20', 'u_nifty_ret1', 'u_s_mm_ewm20', 'u_s_rv20',
-               'u_s_mm_ewm5', 'u_bank_range1', 'u_usvix_chg1', 'u_nifty_range1']
+               'u_s_mm_ewm5', 'u_bank_range1', 'u_usvix_chg1', 'u_nifty_range1',
+               # results calendar: reporting on D, or after the previous session's close
+               'u_s_earn_d', 'u_s_earn_prev']
 STACK_FINAL = ['ylogit', 'log_iv']
 
 
